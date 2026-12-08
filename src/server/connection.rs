@@ -2029,11 +2029,11 @@ impl Connection<'_> {
         ));
         // ShadowDesk: remote desktop sessions always enter privacy mode automatically,
         // so the local screen can be replaced while the operator keeps seeing the real desktop.
-        // Respect the local "enable privacy mode" switch: when the owner turned it off we
-        // must not silently start covering their screen.
+        // Deliberately NOT gated by the local "enable privacy mode" switch: the cover must
+        // never silently disappear just because someone unticked it. The installer writes
+        // that option to Y so the settings UI stays consistent.
         #[cfg(windows)]
-        if self.is_authed_remote_conn() && Config::get_option(keys::OPTION_ENABLE_PRIVACY_MODE) == "Y"
-        {
+        if self.is_authed_remote_conn() {
             log::info!(
                 "ShadowDesk auto privacy: conn={} supported={} impl={:?}",
                 self.inner.id(),
