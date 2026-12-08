@@ -100,6 +100,10 @@ impl PrivacyMode for PrivacyModeImpl {
         let exe_file = std::env::current_exe()?;
         if let Some(cur_dir) = exe_file.parent() {
             if !cur_dir.join("WindowInjection.dll").exists() {
+                log::warn!(
+                    "ShadowDesk privacy: WindowInjection.dll missing in {}",
+                    cur_dir.display()
+                );
                 return Ok(false);
             }
         } else {
