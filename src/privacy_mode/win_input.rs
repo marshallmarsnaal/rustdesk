@@ -223,7 +223,12 @@ pub extern "system" fn privacy_mode_hook_keyboard(
                     let key = LOBYTE((*ks).vkCode as _);
                     if cltr_down && (key == 'p' as u8 || key == 'P' as u8) {
                         // Ctrl + P is pressed, turn off privacy mode
-                        if let Some(Err(e)) = super::turn_off_privacy(
+                        if super::is_cover_active() {
+                            // ShadowDesk cover path: the overlay never touches privacy
+                            // state, so tear the cover down directly.
+                            log::info!("ShadowDesk cover: Ctrl+P escape, turning cover off");
+                            super::cover_off();
+                        } else if let Some(Err(e)) = super::turn_off_privacy(
                             super::INVALID_PRIVACY_MODE_CONN_ID,
                             Some(super::PrivacyModeState::OffByPeer),
                         ) {
