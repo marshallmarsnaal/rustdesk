@@ -99,7 +99,13 @@ pub fn on() {
 /// Restore the previous value (1 if it was never readable).
 pub fn off() {
     let prev = ORIGINAL.swap(UNKNOWN, Ordering::SeqCst);
-    let value = if prev == UNKNOWN { 1 } else { prev };
-    write(value);
-    hbb_common::log::info!("ShadowDesk uac: PromptOnSecureDesktop restored to {}", value);
+    if prev == UNKNOWN {
+        // on() never ran (e.g. service close with no remote session, or a
+        // repeated cover_off). Writing 1 here would flip a machine whose
+        // enterprise policy is 0 to 1 — exactly what the comment above says
+        // must not happen. Leave the registry untouched.
+        return;
+    }
+    write(prev);
+    hbb_common::log::info!("ShadowDesk uac: PromptOnSecureDesktop restored to {}", prev);
 }
