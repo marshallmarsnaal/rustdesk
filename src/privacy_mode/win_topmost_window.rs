@@ -120,11 +120,27 @@ impl PrivacyMode for PrivacyModeImpl {
             std::thread::sleep(std::time::Duration::from_millis(1_000));
         }
 
-        if let Err(e) = self.show_privacy_windows(conn_id, true) {
-            self.stop();
-            return Err(e);
+        match self.show_privacy_windows(conn_id, true) {
+            Ok(()) => Ok(true),
+            Err(err) => {
+                // A broker left alive without windows (window destroyed by a display change,
+                // or the injected thread exited) can never recover by itself: handlers are
+                // non-default, so start() is skipped forever and every new session fails with
+                // "No privacy window created". Tear it down and rebuild exactly once.
+                log::warn!(
+                    "ShadowDesk privacy: show windows failed ({}), rebuilding broker once",
+                    err
+                );
+                self.stop();
+                self.start()?;
+                std::thread::sleep(std::time::Duration::from_millis(1_000));
+                if let Err(e2) = self.show_privacy_windows(conn_id, true) {
+                    self.stop();
+                    return Err(e2);
+                }
+                Ok(true)
+            }
         }
-        Ok(true)
     }
 
     fn turn_off_privacy(
