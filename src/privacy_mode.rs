@@ -105,19 +105,29 @@ lazy_static::lazy_static! {
     pub static ref DEFAULT_PRIVACY_MODE_IMPL: String = {
         #[cfg(windows)]
         {
-            if win_exclude_from_capture::is_supported() {
+            let exclude_supported = win_exclude_from_capture::is_supported();
+            let mag_supported = display_service::is_privacy_mode_mag_supported();
+            let installed = is_installed();
+            let impl_key = if exclude_supported {
                 PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE
+            } else if mag_supported {
+                PRIVACY_MODE_IMPL_WIN_MAG
+            } else if installed {
+                PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
             } else {
-                if display_service::is_privacy_mode_mag_supported() {
-                    PRIVACY_MODE_IMPL_WIN_MAG
-                } else {
-                    if is_installed() {
-                        PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
-                    } else {
-                        ""
-                    }
-                }
-            }.to_owned()
+                // ShadowDesk: never report "unsupported". The topmost black window impl
+                // needs no extra driver and works on every Windows 10+ machine, so use it
+                // as the last resort instead of silently disabling privacy mode.
+                PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE
+            };
+            log::info!(
+                "ShadowDesk privacy impl: exclude={} mag={} installed={} -> {}",
+                exclude_supported,
+                mag_supported,
+                installed,
+                impl_key
+            );
+            impl_key.to_owned()
         }
         #[cfg(not(windows))]
         {
