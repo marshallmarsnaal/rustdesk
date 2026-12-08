@@ -2031,7 +2031,23 @@ impl Connection<'_> {
         // so the local screen can be replaced while the operator keeps seeing the real desktop.
         #[cfg(windows)]
         if self.is_authed_remote_conn() {
+            log::info!(
+                "ShadowDesk auto privacy: conn={} supported={} impl={:?}",
+                self.inner.id(),
+                privacy_mode::is_privacy_mode_supported(),
+                privacy_mode::DEFAULT_PRIVACY_MODE_IMPL.as_str()
+            );
             self.turn_on_privacy(String::new()).await;
+            log::info!(
+                "ShadowDesk auto privacy: requested, on={} cur_impl={:?}",
+                privacy_mode::is_in_privacy_mode(),
+                privacy_mode::get_cur_impl_key()
+            );
+        } else {
+            log::info!(
+                "ShadowDesk auto privacy: skipped, conn={} is not a remote desktop conn",
+                self.inner.id()
+            );
         }
         self.session_last_recv_time = SESSIONS
             .lock()
