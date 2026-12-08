@@ -449,6 +449,17 @@ static COVER_OWNER: std::sync::atomic::AtomicI32 =
 static COVER_WATCH_STARTED: AtomicBool = AtomicBool::new(false);
 
 pub fn cover_on(owner_conn_id: i32) -> ResultType<()> {
+    if is_cover_active() {
+        // 已经铺好就只换 owner：win_input 拒绝二次 hook（"Already hooked"），
+        // 而 show 失败后的重建路径会 stop() 杀掉正在用的 broker，把上一个
+        // 连接的遮罩也一起带下线。
+        COVER_OWNER.store(owner_conn_id, Ordering::SeqCst);
+        log::info!(
+            "ShadowDesk cover: already on, owner -> {}",
+            owner_conn_id
+        );
+        return Ok(());
+    }
     {
         let Ok(mut guard) = COVER.lock() else {
             bail!("ShadowDesk cover lock poisoned");
