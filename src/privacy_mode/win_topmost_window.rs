@@ -5,6 +5,10 @@ use std::{
     ffi::CString,
     io::Error,
     mem::size_of,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 use winapi::{
@@ -208,6 +212,37 @@ impl PrivacyModeImpl {
         self.hwnd
     }
 
+    /// ShadowDesk: 只铺遮罩 + 锁键鼠，**不进入** RustDesk 的 privacy 状态。
+    ///
+    /// conn_id 故意传 INVALID：窗口照样显示、输入钩子照样装上，但
+    /// `is_in_privacy_mode()` 保持 false。否则 video_service 会把发给对端的画面
+    /// 屏蔽成黑屏 —— 与"操作者看真实桌面"的口径正好相反。
+    fn show_cover(&mut self) -> ResultType<()> {
+        if self.handlers.is_default() {
+            self.start()?;
+            std::thread::sleep(Duration::from_millis(1_000));
+        }
+        match self.show_privacy_windows(INVALID_PRIVACY_MODE_CONN_ID, true) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                log::warn!(
+                    "ShadowDesk cover: show failed ({}), rebuilding broker once",
+                    err
+                );
+                self.stop();
+                self.start()?;
+                std::thread::sleep(Duration::from_millis(1_000));
+                self.show_privacy_windows(INVALID_PRIVACY_MODE_CONN_ID, true)
+            }
+        }
+    }
+
+    fn set_windows_visible(&self, visible: bool) -> ResultType<()> {
+        let hwnds = find_privacy_hwnds()?;
+        set_privacy_windows_visible(&hwnds, visible)?;
+        Ok(())
+    }
+
     pub fn start(&mut self) -> ResultType<()> {
         if self.handlers.hprocess != 0 {
             return Ok(());
@@ -399,6 +434,91 @@ impl Drop for PrivacyModeImpl {
             allow_err!(self.turn_off_privacy(self.conn_id, None));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// ShadowDesk: 遮罩专用入口 —— 铺窗口 + 锁键鼠，但不进入 RustDesk 的 privacy
+// 状态，所以对端仍能拿到真实桌面画面（遮罩自身是 WDA_EXCLUDEFROMCAPTURE，
+// 采集里看不到"正在更新 Windows"）。
+// ---------------------------------------------------------------------------
+
+static COVER: Mutex<Option<PrivacyModeImpl>> = Mutex::new(None);
+static COVER_ACTIVE: AtomicBool = AtomicBool::new(false);
+static COVER_OWNER: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(INVALID_PRIVACY_MODE_CONN_ID);
+static COVER_WATCH_STARTED: AtomicBool = AtomicBool::new(false);
+
+pub fn cover_on(owner_conn_id: i32) -> ResultType<()> {
+    {
+        let Ok(mut guard) = COVER.lock() else {
+            bail!("ShadowDesk cover lock poisoned");
+        };
+        let pm = guard.get_or_insert_with(|| PrivacyModeImpl::new("shadowdesk_cover"));
+        pm.show_cover()?;
+    }
+    COVER_OWNER.store(owner_conn_id, Ordering::SeqCst);
+    COVER_ACTIVE.store(true, Ordering::SeqCst);
+    super::uac_guard::on();
+    spawn_cover_watcher();
+    log::info!(
+        "ShadowDesk cover: on, owner={} (local masked, peer keeps the real desktop)",
+        owner_conn_id
+    );
+    Ok(())
+}
+
+pub fn cover_off() {
+    COVER_ACTIVE.store(false, Ordering::SeqCst);
+    COVER_OWNER.store(INVALID_PRIVACY_MODE_CONN_ID, Ordering::SeqCst);
+    if let Ok(mut guard) = COVER.lock() {
+        if let Some(pm) = guard.as_mut() {
+            allow_err!(pm.turn_off_privacy(INVALID_PRIVACY_MODE_CONN_ID, None));
+        }
+    }
+    super::uac_guard::off();
+    log::info!("ShadowDesk cover: off");
+}
+
+pub fn cover_off_if_owner(conn_id: i32) {
+    if is_cover_active() && COVER_OWNER.load(Ordering::SeqCst) == conn_id {
+        log::info!("ShadowDesk cover: owner conn {} closed, tearing down", conn_id);
+        cover_off();
+    }
+}
+
+pub fn is_cover_active() -> bool {
+    COVER_ACTIVE.load(Ordering::SeqCst)
+}
+
+/// UAC 要能由远控点开：遮罩的 band 高于普通桌面，UAC 会被盖住，所以
+/// consent.exe 一起就临时收起遮罩，UAC 结束再铺回去。
+fn spawn_cover_watcher() {
+    if COVER_WATCH_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut hidden = false;
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if !is_cover_active() {
+                hidden = false;
+                continue;
+            }
+            let uac = crate::platform::windows::is_process_consent_running().unwrap_or(false);
+            if uac == hidden {
+                continue;
+            }
+            hidden = uac;
+            if let Ok(guard) = COVER.lock() {
+                if let Some(pm) = guard.as_ref() {
+                    if let Err(e) = pm.set_windows_visible(!uac) {
+                        log::warn!("ShadowDesk cover: switch visible={} failed: {}", !uac, e);
+                    }
+                }
+            }
+            log::info!("ShadowDesk cover: uac={} -> overlay visible={}", uac, !uac);
+        }
+    });
 }
 
 unsafe fn inject_dll<'a>(hproc: HANDLE, hthread: HANDLE, dll_file: &'a str) -> ResultType<()> {
