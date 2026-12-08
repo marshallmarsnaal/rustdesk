@@ -22,6 +22,8 @@ mod win_input;
 pub mod win_mag;
 #[cfg(windows)]
 pub mod win_topmost_window;
+#[cfg(windows)]
+mod uac_guard;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -385,7 +387,12 @@ fn turn_on_privacy_sync(
     }
 
     // turn on privacy mode
-    Some(privacy_mode.turn_on_privacy(conn_id))
+    let res = privacy_mode.turn_on_privacy(conn_id);
+    #[cfg(windows)]
+    if res.as_ref().map_or(false, |on| *on) {
+        uac_guard::on();
+    }
+    Some(res)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -413,13 +420,17 @@ pub(crate) fn close_other_remote_connections_for_privacy(owner_id: i32) {
 
 #[inline]
 pub fn turn_off_privacy(conn_id: i32, state: Option<PrivacyModeState>) -> Option<ResultType<()>> {
-    Some(
-        PRIVACY_MODE
-            .lock()
-            .unwrap()
-            .as_mut()?
-            .turn_off_privacy(conn_id, state),
-    )
+    let res = PRIVACY_MODE
+        .lock()
+        .unwrap()
+        .as_mut()?
+        .turn_off_privacy(conn_id, state);
+    #[cfg(windows)]
+    if res.is_ok() {
+        // Screen is no longer covered: put UAC prompts back where Windows wants them.
+        uac_guard::off();
+    }
+    Some(res)
 }
 
 #[inline]
