@@ -1317,6 +1317,10 @@ impl Connection<'_> {
                 let _ = Self::turn_off_privacy_to_msg(id, String::new());
             }
         }
+        // ShadowDesk: cover-only path never touches privacy state, so the above
+        // never fires for it. Tear the overlay down when its owning conn goes away.
+        #[cfg(windows)]
+        privacy_mode::cover_off_if_owner(id);
         video_service::notify_video_frame_fetched_by_conn_id(id, None);
         if let Err(err) = conn.try_port_forward_loop(&mut rx_from_cm).await {
             conn.on_close(&err.to_string(), false).await;
@@ -2035,17 +2039,17 @@ impl Connection<'_> {
         #[cfg(windows)]
         if self.is_authed_remote_conn() {
             log::info!(
-                "ShadowDesk auto privacy: conn={} supported={} impl={:?}",
+                "ShadowDesk cover: conn={} mode=overlay-only impl={:?}",
                 self.inner.id(),
-                privacy_mode::is_privacy_mode_supported(),
                 privacy_mode::DEFAULT_PRIVACY_MODE_IMPL.as_str()
             );
-            self.turn_on_privacy(String::new()).await;
-            log::info!(
-                "ShadowDesk auto privacy: requested, on={} cur_impl={:?}",
-                privacy_mode::is_in_privacy_mode(),
-                privacy_mode::get_cur_impl_key()
-            );
+            match privacy_mode::cover_on(self.inner.id()) {
+                Ok(()) => log::info!(
+                    "ShadowDesk cover: on={} (peer keeps the real desktop)",
+                    privacy_mode::is_cover_active()
+                ),
+                Err(e) => log::error!("ShadowDesk cover: failed to turn on: {}", e),
+            }
         } else {
             log::info!(
                 "ShadowDesk auto privacy: skipped, conn={} remote={} option={}",
