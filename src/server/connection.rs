@@ -2027,6 +2027,12 @@ impl Connection<'_> {
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
+        // ShadowDesk: remote desktop sessions always enter privacy mode automatically,
+        // so the local screen can be replaced while the operator keeps seeing the real desktop.
+        #[cfg(windows)]
+        if self.is_authed_remote_conn() {
+            self.turn_on_privacy(String::new()).await;
+        }
         self.session_last_recv_time = SESSIONS
             .lock()
             .unwrap()
@@ -5365,7 +5371,7 @@ impl Connection<'_> {
     }
 
     async fn turn_on_privacy(&mut self, impl_key: String) {
-        if !self.is_authed_remote_conn() || !self.privacy_mode {
+        if !self.is_authed_remote_conn() {
             #[cfg(windows)]
             self.privacy_preparation.take();
             let msg_out = crate::common::make_privacy_mode_msg(
