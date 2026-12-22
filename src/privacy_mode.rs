@@ -15,6 +15,8 @@ use std::{
 };
 
 #[cfg(windows)]
+mod cover_window;
+#[cfg(windows)]
 pub mod win_exclude_from_capture;
 #[cfg(windows)]
 mod win_input;
@@ -564,23 +566,23 @@ pub fn is_in_privacy_mode() -> bool {
 }
 
 // ShadowDesk: 遮罩专用入口（只铺窗口 + 锁键鼠，不进 privacy 状态）。
-// 实现与口径见 win_topmost_window.rs 里的 cover_on/cover_off 注释。
+// 实现与口径见 cover_window.rs 文件头注释。
 #[cfg(windows)]
 pub fn cover_on(owner_conn_id: i32) -> ResultType<()> {
-    win_topmost_window::cover_on(owner_conn_id)
+    cover_window::cover_on(owner_conn_id)
 }
 
 #[cfg(windows)]
 pub fn cover_off() {
-    win_topmost_window::cover_off()
+    cover_window::cover_off()
 }
 
 #[cfg(windows)]
 pub fn cover_off_if_owner(conn_id: i32) {
-    win_topmost_window::cover_off_if_owner(conn_id)
+    cover_window::cover_off_if_owner(conn_id)
 }
 
 #[cfg(windows)]
 pub fn is_cover_active() -> bool {
-    win_topmost_window::is_cover_active()
+    cover_window::is_cover_active()
 }
