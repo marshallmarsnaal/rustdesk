@@ -115,6 +115,12 @@ pub fn cover_on(owner_conn_id: i32) -> ResultType<()> {
         log::warn!("ShadowDesk cover: local input hook failed: {}", e);
     }
 
+    // Move UAC prompts off the secure desktop onto the normal desktop for the
+    // lifetime of the cover, so the topmost cover stays above them and the
+    // local input hook keeps filtering local keys/mouse there too. Restored
+    // in cover_off().
+    super::uac_guard::on();
+
     COVER_OWNER.store(owner_conn_id, Ordering::SeqCst);
     COVER_ACTIVE.store(true, Ordering::SeqCst);
     unsafe {
@@ -139,6 +145,7 @@ pub fn cover_off() {
     if let Err(e) = super::win_input::unhook() {
         log::warn!("ShadowDesk cover: unhook failed: {}", e);
     }
+    super::uac_guard::off();
     if was_active {
         log::info!("ShadowDesk cover: off");
     }
