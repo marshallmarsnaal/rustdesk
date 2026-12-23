@@ -47,14 +47,16 @@ use winapi::{
         winuser::{
             BeginPaint, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
             EndPaint, FillRect, GetClientRect, GetMessageW, GetSystemMetrics, InvalidateRect,
-            KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer,
-            SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, UpdateWindow,
-            CS_HREDRAW, CS_VREDRAW, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MSG,
-            PAINTSTRUCT, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
-            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
-            WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSEXW,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+            KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+            SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowPos,
+            ShowWindow, TranslateMessage, UpdateWindow,
+            CS_HREDRAW, CS_VREDRAW, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
+            MA_NOACTIVATE, MSG, PAINTSTRUCT, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY,
+            WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT,
+            WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
 };
@@ -215,8 +217,19 @@ fn run_cover_thread(tx: mpsc::Sender<Result<isize, String>>) {
             return;
         }
         let title = wide("ShadowDeskCover");
+        // WS_EX_LAYERED | WS_EX_TRANSPARENT make the window click-through across
+        // processes: mouse input injected by the remote operator (rdev/enigo,
+        // which our win_input hook passes) skips this window and lands on the
+        // real window underneath (desktop, apps, UAC prompt). Local physical
+        // input never gets that far because the win_input hook swallows it.
+        // WM_NCHITTEST -> HTTRANSPARENT alone is not enough: it only forwards
+        // to windows of the same thread.
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE
+                | WS_EX_LAYERED
+                | WS_EX_TRANSPARENT,
             class_name.as_ptr(),
             title.as_ptr(),
             WS_POPUP,
@@ -234,6 +247,8 @@ fn run_cover_thread(tx: mpsc::Sender<Result<isize, String>>) {
             let _ = tx.send(Err(format!("CreateWindowExW failed, err={}", err)));
             return;
         }
+        // A layered window is invisible until its alpha is set.
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
 
         // Must be called by the owning process, and the result must be checked:
         // a silent failure here leaves the cover inside the capture stream and
