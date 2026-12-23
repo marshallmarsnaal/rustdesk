@@ -7,13 +7,21 @@
 //!
 //! To keep the local screen consistent we move UAC prompts back onto the normal
 //! desktop for the lifetime of the session (`PromptOnSecureDesktop=0`), where
-//! the cover (z-band ABOVELOCK_UX) stays on top and the operator can click.
+//! the cover (topmost, re-asserted every second) stays on top and the operator
+//! can click remotely.
 //!
 //! Only that one value is touched; UAC itself stays enabled, so an unelevated
 //! program still has to confirm. The original value is remembered and restored
 //! on exit, so an enterprise policy already set to 0 is not flipped to 1.
+//!
+//! Wired into the ShadowDesk overlay cover path (cover_window.rs cover_on /
+//! cover_off) as well as the legacy privacy-mode path. A sidecar file under
+//! C:\ProgramData\ShadowDesk remembers the pre-session value across a
+//! `--server` crash / hard kill, so the next session restores the real
+//! original instead of treating the temporary 0 as the original.
 
 use std::{
+    fs,
     os::windows::process::CommandExt,
     process::Command,
     sync::atomic::{AtomicI32, Ordering},
@@ -23,6 +31,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
 const VALUE: &str = "PromptOnSecureDesktop";
 const UNKNOWN: i32 = -1;
+const STATE_DIR: &str = r"C:\ProgramData\ShadowDesk";
+const STATE_FILE: &str = r"C:\ProgramData\ShadowDesk\uac_guard_original.txt";
 
 static ORIGINAL: AtomicI32 = AtomicI32::new(UNKNOWN);
 
@@ -85,27 +95,55 @@ fn write(value: i32) {
     }
 }
 
+fn load_saved() -> Option<i32> {
+    fs::read_to_string(STATE_FILE)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+}
+
+fn save(v: i32) {
+    let _ = fs::create_dir_all(STATE_DIR);
+    let _ = fs::write(STATE_FILE, v.to_string());
+}
+
+fn clear_saved() {
+    let _ = fs::remove_file(STATE_FILE);
+}
+
 /// UAC prompts onto the normal desktop, under the privacy cover.
 pub fn on() {
     if ORIGINAL.load(Ordering::SeqCst) == UNKNOWN {
-        let v = read();
+        // A leftover sidecar means a previous session died without restoring:
+        // reuse its saved original instead of saving the temporary 0.
+        let v = match load_saved() {
+            Some(v) => {
+                hbb_common::log::info!(
+                    "ShadowDesk uac: recovered original PromptOnSecureDesktop={} from {}",
+                    v,
+                    STATE_FILE
+                );
+                v
+            }
+            None => {
+                let v = read();
+                save(v);
+                hbb_common::log::info!("ShadowDesk uac: original PromptOnSecureDesktop={}", v);
+                v
+            }
+        };
         let _ = ORIGINAL.compare_exchange(UNKNOWN, v, Ordering::SeqCst, Ordering::SeqCst);
-        hbb_common::log::info!("ShadowDesk uac: original PromptOnSecureDesktop={}", v);
     }
     write(0);
     hbb_common::log::info!("ShadowDesk uac: PromptOnSecureDesktop=0 while remote control");
 }
 
-/// Restore the previous value (1 if it was never readable).
+/// Restore the previous value; a machine whose original was already 0 stays 0.
 pub fn off() {
     let prev = ORIGINAL.swap(UNKNOWN, Ordering::SeqCst);
-    if prev == UNKNOWN {
-        // on() never ran (e.g. service close with no remote session, or a
-        // repeated cover_off). Writing 1 here would flip a machine whose
-        // enterprise policy is 0 to 1 — exactly what the comment above says
-        // must not happen. Leave the registry untouched.
-        return;
+    let value = if prev != UNKNOWN { Some(prev) } else { load_saved() };
+    if let Some(v) = value {
+        write(v);
+        clear_saved();
+        hbb_common::log::info!("ShadowDesk uac: PromptOnSecureDesktop restored to {}", v);
     }
-    write(prev);
-    hbb_common::log::info!("ShadowDesk uac: PromptOnSecureDesktop restored to {}", prev);
 }
