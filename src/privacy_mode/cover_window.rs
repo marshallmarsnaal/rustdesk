@@ -20,6 +20,13 @@
 
 use hbb_common::{bail, log, ResultType};
 #[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetUserDefaultUILanguage() -> u16;
+}
+
+
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::{
     mem::size_of,
@@ -39,7 +46,6 @@ use winapi::{
     um::{
         errhandlingapi::GetLastError,
         libloaderapi::GetModuleHandleW,
-        winnls::GetUserDefaultUILanguage,
         wingdi::{
             BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
             DeleteDC, DeleteObject, Ellipse, GetStockObject, GetTextExtentPoint32W, SelectObject,
