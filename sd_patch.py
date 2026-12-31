@@ -211,6 +211,16 @@ mod sd_uia {
         fn WaitForSingleObject(h: Handle, ms: Dword) -> Dword;
         fn GetExitCodeProcess(h: Handle, code: *mut Dword) -> Bool;
     }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(ui_action: Dword, ui_param: Dword, pv_param: *mut c_void, win_ini: Dword) -> Bool;
+    }
+
+    fn restore_system_cursors_now() {
+        unsafe {
+            SystemParametersInfoW(0x0057, 0, ptr::null_mut(), 0);
+        }
+    }
 
     fn to_wide(s: &str) -> Vec<u16> {
         use std::os::windows::ffi::OsStrExt;
@@ -716,10 +726,12 @@ mod sd_uia {
         std::thread::spawn(move || unsafe {
             let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, ppid);
             if h.is_null() {
+                restore_system_cursors_now();
                 std::process::exit(0);
             }
             WaitForSingleObject(h, INFINITE);
             CloseHandle(h);
+            restore_system_cursors_now();
             std::process::exit(0);
         });
     }
@@ -760,6 +772,7 @@ mod sd_uia {
             WaitForSingleObject(h, INFINITE);
             GetExitCodeProcess(h, &mut code);
             CloseHandle(h);
+            restore_system_cursors_now();
             eprintln!("[sd-uia] child exited code={}", code);
             Some(std::process::ExitCode::from((code & 0xff) as u8))
         }
