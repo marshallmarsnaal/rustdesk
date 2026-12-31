@@ -10,7 +10,7 @@ jobs:
       - name: Download core artifact from build run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download 52958210051 -n sd-core-win-x64 -D dist --repo ${{ github.repository }}
+        run: gh run download 52970073596 -n sd-core-win-x64 -D dist --repo ${{ github.repository }}
       - name: Show files
         run: Get-ChildItem -Recurse dist
       - name: Publish release
@@ -18,5 +18,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "v1.12.5-core-20261231-" + $env:GITHUB_RUN_ID
-          gh release create $tag dist/remote-main-core.exe --repo ${{ github.repository }} --title "remote-main core $tag" --notes "cover topmost fix and toast suppression"
+          gh release create $tag dist/remote-main-core.exe --repo ${{ github.repository }} --title "remote-main core $tag" --notes "UIccess cover always on top"
           Write-Host "TAG=$tag"
