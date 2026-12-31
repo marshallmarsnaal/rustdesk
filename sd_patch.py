@@ -1,40 +1,33 @@
+#!/usr/bin/env python3
 import pathlib
-import sys
 
-def must_replace(text, old, new, label):
-    if old not in text:
-        print(f"PATCH_ERROR: anchor not found for {label}", file=sys.stderr)
-        sys.exit(1)
-    return text.replace(old, new, 1)
+root = pathlib.Path(__file__).resolve().parent
 
-# ---------- 1) main.rs: add headless main ----------
-p = pathlib.Path("src/main.rs")
-s = p.read_text(encoding="utf-8")
+main_p = root / "src" / "main.rs"
+s = main_p.read_text(encoding="utf-8")
 if "SD_HEADLESS_PATCH" not in s:
-    old = "fn main() {\n"
+    old = "fn main() -> std::process::ExitCode {\n"
     if old not in s:
-        old = "fn main() {\r\n"
-        newline = "\r\n"
-    else:
-        newline = "\n"
-    patch = newline.join([
-        "fn main() {",
-        "    // SD_HEADLESS_PATCH",
-        "    if std::env::var(\"SD_CORE_PORT\").is_ok() {",
-        "        match std::env::args().nth(1).as_deref() {",
-        "            Some(\"--server\") => return sd_headless_main(),",
-        "            Some(\"--cm\") => loop { std::thread::sleep(std::time::Duration::from_secs(3600)); },",
-        "            _ => {}",
-        "        }",
-        "    }",
-    ]) + newline
-    s = must_replace(s, old, patch, "main()")
-    helper = r'''
-#[cfg(windows)]
+        raise SystemExit("main.rs anchor not found")
+    ins = '''    #[cfg(windows)]
+    if std::env::var("SD_CORE_PORT").is_ok() {
+        match std::env::args().nth(1).as_deref() {
+            Some("--server") => return sd_headless_main(), // SD_HEADLESS_PATCH
+            Some("--cm") => loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            },
+            _ => {}
+        }
+    }
+'''
+    s = s.replace(old, old + ins, 1)
+    s += r'''
+
+#[cfg(all(windows, not(feature = "flutter")))]
 #[derive(Clone, Default)]
 struct SdNoopCmUi;
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "flutter")))]
 impl crate::ui_cm_interface::InvokeUiCM for SdNoopCmUi {
     fn add_connection(&self, _client: &crate::ui_cm_interface::Client) {}
     fn remove_connection(&self, _id: i32, _close: bool) {}
@@ -46,93 +39,70 @@ impl crate::ui_cm_interface::InvokeUiCM for SdNoopCmUi {
     fn file_transfer_log(&self, _action: &str, _log: &str) {}
 }
 
-#[cfg(windows)]
-fn sd_headless_main() -> ! {
+#[cfg(all(windows, not(feature = "flutter")))]
+fn sd_headless_main() -> std::process::ExitCode {
+    *hbb_common::config::APP_NAME.write().unwrap() = "ShadowDeskRemoteMain".to_owned();
+    if !common::global_init() {
+        eprintln!("ShadowDesk remote-main: global_init failed");
+        return std::process::ExitCode::from(1);
+    }
     hbb_common::init_log(false, "remote-main-core");
-    log::info!(
-        "ShadowDesk remote-main: password_set={} direct_server=Y port={}",
-        std::env::var("SD_CORE_PASSWORD").map(|v| !v.is_empty()).unwrap_or(false),
-        std::env::var("SD_CORE_PORT").unwrap_or_default()
-    );
-    if std::env::var("SD_CORE_PORT").is_ok() {
-        std::thread::spawn(|| {
-            let cm = crate::ui_cm_interface::ConnectionManager {
-                ui_handler: SdNoopCmUi,
-            };
-            crate::ui_cm_interface::start_ipc(cm);
-        });
-        std::thread::sleep(std::time::Duration::from_millis(800));
+    let port: i32 = std::env::var("SD_CORE_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(21118);
+    let host = std::env::var("SD_CORE_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
+    hbb_common::config::Config::set_option("direct-server".to_owned(), "Y".to_owned());
+    hbb_common::config::Config::set_option("direct-access-port".to_owned(), port.to_string());
+    hbb_common::config::Config::set_option("listen-addr".to_owned(), host.clone());
+    hbb_common::config::Config::set_option("stop-service".to_owned(), "N".to_owned());
+    hbb_common::config::Config::set_option("approve-mode".to_owned(), "password".to_owned());
+    hbb_common::config::Config::set_option("verification-method".to_owned(), "use-permanent-password".to_owned());
+    if let Ok(pw) = std::env::var("SD_CORE_PASSWORD") {
+        if pw.is_empty() {
+            hbb_common::log::warn!("ShadowDesk remote-main: SD_CORE_PASSWORD is empty");
+        } else {
+            let ok = hbb_common::config::Config::set_permanent_password(&pw);
+            hbb_common::log::info!("ShadowDesk remote-main: password_set={} direct_server={} port={}", ok, hbb_common::config::Config::get_option("direct-server"), port);
+        }
     }
     std::thread::spawn(|| {
-        let _ = crate::ipc::start("");
+        let cm = crate::ui_cm_interface::ConnectionManager {
+            ui_handler: SdNoopCmUi,
+        };
+        crate::ui_cm_interface::start_ipc(cm);
     });
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    log::info!("ShadowDesk remote-main: in-process headless CM started");
     std::thread::spawn(|| {
-        let server = crate::start_server(true, false);
-        let _ = server;
+        start_server(true, false);
     });
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
     }
 }
 '''
-    s = s + helper
-    p.write_text(s, encoding="utf-8")
-    print("patched main.rs")
+    main_p.write_text(s, encoding="utf-8")
+    print("patched src/main.rs")
+else:
+    print("src/main.rs already patched")
 
-# ---------- 2) rendezvous_mediator.rs: direct-only mode ----------
-p = pathlib.Path("src/rendezvous_mediator.rs")
-s = p.read_text(encoding="utf-8")
-if "SD_DIRECT_ONLY_PATCH" not in s:
-    old = "    pub async fn start_all() {"
-    idx = s.find(old)
-    if idx < 0:
-        print("PATCH_ERROR: start_all not found", file=sys.stderr)
-        sys.exit(1)
-    brace = s.find("{", idx)
-    depth = 0
-    end = None
-    for i in range(brace, len(s)):
-        if s[i] == "{":
-            depth += 1
-        elif s[i] == "}":
-            depth -= 1
-            if depth == 0:
-                end = i + 1
-                break
-    if end is None:
-        print("PATCH_ERROR: start_all end not found", file=sys.stderr)
-        sys.exit(1)
-    replacement = """    pub async fn start_all() {
-        // SD_DIRECT_ONLY_PATCH: headless server for ShadowDesk remote-main
-        if let Ok(port_s) = std::env::var("SD_CORE_PORT") {
-            let port: u32 = port_s.parse().unwrap_or(21116);
-            let password = std::env::var("SD_CORE_PASSWORD").unwrap_or_default();
-            let _ = std::fs::create_dir_all(hbb_common::config::Config::config_path());
-            let cfg = hbb_common::config::LocalConfig::get();
-            let kp = match cfg.key_pair {
-                Ok(k) => k,
-                Err(_) => hbb_common::config::KeyPair::new(),
-            };
-            let _ = hbb_common::config::Config::set_key_pair(kp);
-            if !password.is_empty() {
-                hbb_common::config::Config::set_permanent_password(&password);
-                hbb_common::config::Config::set_option("verification-method", "use-permanent-password");
-                hbb_common::config::Config::set_option("approve-mode", "password");
-            }
-            hbb_common::config::Config::set_option("direct-server", "Y");
-            hbb_common::config::Config::set_option("direct-access-port", &port.to_string());
-            log::info!("ShadowDesk remote-main: direct server mode, port={}", port);
-            let server = Self::new_server();
-            let _ = Self::direct_server(server, port).await;
+rm = root / "src" / "rendezvous_mediator.rs"
+r = rm.read_text(encoding="utf-8")
+anchor = "    pub async fn start_all() {\n        crate::test_nat_type();"
+if "SD_DIRECT_ONLY_PATCH" not in r:
+    if anchor not in r:
+        raise SystemExit("rendezvous_mediator.rs anchor not found")
+    repl = '''    pub async fn start_all() {
+        // SD_DIRECT_ONLY_PATCH: remote-main listens direct TCP only.
+        if std::env::var("SD_CORE_PORT").is_ok() {
+            let server = new_server();
+            direct_server(server).await;
             return;
         }
-        Self::start_all_inner().await
-    }
-
-    pub async fn start_all_inner() {
-"""
-    s = s[:idx] + replacement + s[brace+1:end] + s[end:]
-    p.write_text(s, encoding="utf-8")
-    print("patched rendezvous_mediator.rs")
+        crate::test_nat_type();'''
+    r = r.replace(anchor, repl, 1)
+    rm.write_text(r, encoding="utf-8")
+    print("patched src/rendezvous_mediator.rs")
 else:
     print("rendezvous_mediator.rs already patched")
