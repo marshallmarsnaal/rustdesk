@@ -19,6 +19,8 @@
 //!   so nothing masks the video stream sent to the peer.
 
 use hbb_common::{bail, log, ResultType};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     mem::size_of,
     ptr::null,
@@ -46,11 +48,12 @@ use winapi::{
         },
         winuser::{
             BeginPaint, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-            EndPaint, FillRect, GetClientRect, GetMessageW, GetSystemMetrics, InvalidateRect,
-            KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
-            SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowPos,
-            ShowWindow, TranslateMessage, UpdateWindow,
-            CS_HREDRAW, CS_VREDRAW, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
+            EndPaint, FillRect, GetClientRect, GetMessageW, GetSystemMetrics, GetWindow,
+            InvalidateRect, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
+            PostQuitMessage, RegisterClassExW, SetLayeredWindowAttributes, SetTimer,
+            SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, UpdateWindow,
+            CS_HREDRAW, CS_VREDRAW, GW_HWNDPREV, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST,
+            IDC_ARROW, LWA_ALPHA,
             MA_NOACTIVATE, MSG, PAINTSTRUCT, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
             SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
             SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY,
@@ -69,6 +72,13 @@ const WM_COVER_HIDE: UINT = WM_APP + 0x52;
 
 const COVER_TIMER_ID: usize = 0x5344;
 const COVER_TIMER_MS: UINT = 50;
+const COVER_Z_TIMER_ID: usize = 0x5346;
+const COVER_Z_TIMER_MS: UINT = 15;
+
+const NOTIF_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings";
+const NOTIF_VAL: &str = "NOC_GLOBAL_SETTING_TOASTS_ENABLED";
+const PUSH_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications";
+const PUSH_VAL: &str = "ToastEnabled";
 
 const OWNER_NONE: i32 = 0;
 
@@ -76,6 +86,96 @@ static COVER_ACTIVE: AtomicBool = AtomicBool::new(false);
 static COVER_OWNER: AtomicI32 = AtomicI32::new(OWNER_NONE);
 static COVER_HWND: AtomicIsize = AtomicIsize::new(0);
 static COVER_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Copy)]
+struct RegBackup {
+    key: &'static str,
+    name: &'static str,
+    existed: bool,
+    value: u32,
+}
+
+static NOTIF_BACKUP: Mutex<Option<(RegBackup, RegBackup)>> = Mutex::new(None);
+
+fn run_reg(args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = std::process::Command::new("reg.exe");
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.output().ok()
+}
+
+fn query_reg_dword(key: &str, name: &str) -> (bool, u32) {
+    if let Some(out) = run_reg(&["query", key, "/v", name]) {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            for tok in s.split_whitespace() {
+                if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+                    if let Ok(v) = u32::from_str_radix(hex, 16) {
+                        return (true, v);
+                    }
+                }
+            }
+            return (true, 0);
+        }
+    }
+    (false, 0)
+}
+
+fn set_reg_dword(key: &str, name: &str, value: u32) {
+    let v = value.to_string();
+    let _ = run_reg(&["add", key, "/v", name, "/t", "REG_DWORD", "/d", &v, "/f"]);
+}
+
+fn delete_reg_value(key: &str, name: &str) {
+    let _ = run_reg(&["delete", key, "/v", name, "/f"]);
+}
+
+// Temporarily turn off Windows toast notifications while the cover is up so a
+// notification cannot paint over the mask. The previous values (or absence) of
+// both Windows 10 and Windows 11 switches are saved and restored afterwards.
+fn suppress_notifications() {
+    if let Ok(mut guard) = NOTIF_BACKUP.lock() {
+        if guard.is_none() {
+            let (n_existed, n_value) = query_reg_dword(NOTIF_KEY, NOTIF_VAL);
+            let (p_existed, p_value) = query_reg_dword(PUSH_KEY, PUSH_VAL);
+            set_reg_dword(NOTIF_KEY, NOTIF_VAL, 0);
+            set_reg_dword(PUSH_KEY, PUSH_VAL, 0);
+            *guard = Some((
+                RegBackup {
+                    key: NOTIF_KEY,
+                    name: NOTIF_VAL,
+                    existed: n_existed,
+                    value: n_value,
+                },
+                RegBackup {
+                    key: PUSH_KEY,
+                    name: PUSH_VAL,
+                    existed: p_existed,
+                    value: p_value,
+                },
+            ));
+            log::info!("ShadowDesk cover: notifications suppressed while cover is active");
+        }
+    }
+}
+
+fn restore_notifications() {
+    if let Ok(mut guard) = NOTIF_BACKUP.lock() {
+        if let Some((a, b)) = guard.take() {
+            for item in [a, b] {
+                if item.existed {
+                    set_reg_dword(item.key, item.name, item.value);
+                } else {
+                    delete_reg_value(item.key, item.name);
+                }
+            }
+            log::info!("ShadowDesk cover: notifications restored");
+        }
+    }
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -122,6 +222,7 @@ pub fn cover_on(owner_conn_id: i32) -> ResultType<()> {
     // local input hook keeps filtering local keys/mouse there too. Restored
     // in cover_off().
     super::uac_guard::on();
+    suppress_notifications();
 
     COVER_OWNER.store(owner_conn_id, Ordering::SeqCst);
     COVER_ACTIVE.store(true, Ordering::SeqCst);
@@ -148,6 +249,7 @@ pub fn cover_off() {
         log::warn!("ShadowDesk cover: unhook failed: {}", e);
     }
     super::uac_guard::off();
+    restore_notifications();
     if was_active {
         log::info!("ShadowDesk cover: off");
     }
@@ -294,7 +396,11 @@ unsafe extern "system" fn cover_wnd_proc(
             0
         }
         WM_TIMER => {
-            on_timer(hwnd);
+            if wparam == COVER_Z_TIMER_ID {
+                reassert_topmost(hwnd, false);
+            } else {
+                on_timer(hwnd);
+            }
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
@@ -320,6 +426,48 @@ unsafe extern "system" fn cover_wnd_proc(
     }
 }
 
+unsafe fn has_visible_window_above(hwnd: HWND) -> bool {
+    let mut w = GetWindow(hwnd, GW_HWNDPREV);
+    while !w.is_null() {
+        if IsWindowVisible(w) != 0 {
+            return true;
+        }
+        w = GetWindow(w, GW_HWNDPREV);
+    }
+    false
+}
+
+unsafe fn reassert_topmost(hwnd: HWND, force: bool) {
+    if IsWindowVisible(hwnd) == 0 {
+        return;
+    }
+    if !force && !has_visible_window_above(hwnd) {
+        return;
+    }
+    // SetWindowPos(HWND_TOPMOST) on an already-topmost window does not move it
+    // above a newer topmost window (notifications, OneDrive, taskbar flyouts).
+    // Drop out of the topmost band and immediately re-enter it, which puts the
+    // cover at the very top of the topmost band above any visible window.
+    SetWindowPos(
+        hwnd,
+        HWND_NOTOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+    SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+}
+
 unsafe fn apply_cover_bounds(hwnd: HWND) {
     let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
     let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -335,7 +483,9 @@ unsafe fn apply_cover_bounds(hwnd: HWND) {
 unsafe fn show_window(hwnd: HWND) {
     apply_cover_bounds(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    reassert_topmost(hwnd, true);
     SetTimer(hwnd, COVER_TIMER_ID, COVER_TIMER_MS, None);
+    SetTimer(hwnd, COVER_Z_TIMER_ID, COVER_Z_TIMER_MS, None);
     InvalidateRect(hwnd, null(), 0);
     UpdateWindow(hwnd);
     let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -353,6 +503,7 @@ unsafe fn show_window(hwnd: HWND) {
 
 unsafe fn hide_window(hwnd: HWND) {
     KillTimer(hwnd, COVER_TIMER_ID);
+    KillTimer(hwnd, COVER_Z_TIMER_ID);
     ShowWindow(hwnd, SW_HIDE);
     log::info!("ShadowDesk cover: hidden");
 }
@@ -386,7 +537,6 @@ impl Anim {
 static ANIM: Mutex<Anim> = Mutex::new(Anim::new());
 
 unsafe fn on_timer(hwnd: HWND) {
-    let mut reshow_topmost = false;
     if let Ok(mut a) = ANIM.lock() {
         a.angle = (a.angle + 360.0 / 1.4 * (COVER_TIMER_MS as f64 / 1000.0)) % 360.0;
         let now = Instant::now();
@@ -417,20 +567,8 @@ unsafe fn on_timer(hwnd: HWND) {
             }
         }
         a.ticks = a.ticks.wrapping_add(1);
-        // Re-assert topmost every second so a later topmost window cannot sit above the mask.
-        reshow_topmost = a.ticks % 20 == 0;
     }
-    if reshow_topmost {
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-    }
+    reassert_topmost(hwnd, false);
     InvalidateRect(hwnd, null(), 0);
 }
 
