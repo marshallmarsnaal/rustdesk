@@ -23,7 +23,7 @@ use hbb_common::{bail, log, ResultType};
 use std::os::windows::process::CommandExt;
 use std::{
     mem::size_of,
-    ptr::null,
+    ptr::{null, null_mut},
     sync::{
         atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering},
         mpsc, Mutex,
@@ -39,6 +39,7 @@ use winapi::{
     um::{
         errhandlingapi::GetLastError,
         libloaderapi::GetModuleHandleW,
+        winnls::GetUserDefaultUILanguage,
         wingdi::{
             BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
             DeleteDC, DeleteObject, Ellipse, GetStockObject, GetTextExtentPoint32W, SelectObject,
@@ -49,11 +50,12 @@ use winapi::{
         winuser::{
             BeginPaint, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
             EndPaint, FillRect, GetClientRect, GetMessageW, GetSystemMetrics, GetWindow,
-            InvalidateRect, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
+            CreateCursor, DestroyCursor, InvalidateRect, IsWindowVisible, KillTimer, LoadCursorW,
+            PostMessageW, SetSystemCursor, SystemParametersInfoW,
             PostQuitMessage, RegisterClassExW, SetLayeredWindowAttributes, SetTimer,
             SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, UpdateWindow,
             CS_HREDRAW, CS_VREDRAW, GW_HWNDPREV, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST,
-            IDC_ARROW, LWA_ALPHA,
+            IDC_ARROW, LWA_ALPHA, SPI_SETCURSORS,
             MA_NOACTIVATE, MSG, PAINTSTRUCT, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
             SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
             SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY,
@@ -480,9 +482,62 @@ unsafe fn apply_cover_bounds(hwnd: HWND) {
     SetWindowPos(hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_NOACTIVATE);
 }
 
+const OCR_IDS: [u32; 14] = [
+    32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649,
+    32650, 32651,
+];
+
+static SYSTEM_CURSORS_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+// The OS draws the cursor above every window (even the UIAccess band-2 cover),
+// so replace the system cursor shapes with fully transparent ones while the
+// cover is up. Restored on hide and by the UIA supervisor on abnormal exit.
+unsafe fn hide_system_cursors() {
+    if SYSTEM_CURSORS_HIDDEN.load(Ordering::SeqCst) {
+        return;
+    }
+    let hinst = GetModuleHandleW(null());
+    let and_plane = [0xFFu8; 128];
+    let xor_plane = [0u8; 128];
+    let mut hidden = 0u32;
+    for id in OCR_IDS.iter() {
+        let h = CreateCursor(
+            hinst as _,
+            0,
+            0,
+            32,
+            32,
+            and_plane.as_ptr() as *const _,
+            xor_plane.as_ptr() as *const _,
+        );
+        if !h.is_null() {
+            if SetSystemCursor(h, *id) != 0 {
+                hidden += 1;
+            } else {
+                DestroyCursor(h);
+            }
+        }
+    }
+    if hidden > 0 {
+        SYSTEM_CURSORS_HIDDEN.store(true, Ordering::SeqCst);
+        log::info!("ShadowDesk cover: hiding {} system cursors", hidden);
+    } else {
+        log::warn!("ShadowDesk cover: failed to hide system cursors");
+    }
+}
+
+unsafe fn restore_system_cursors() {
+    if !SYSTEM_CURSORS_HIDDEN.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0);
+    log::info!("ShadowDesk cover: system cursors restored");
+}
+
 unsafe fn show_window(hwnd: HWND) {
     apply_cover_bounds(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    hide_system_cursors();
     reassert_topmost(hwnd, true);
     SetTimer(hwnd, COVER_TIMER_ID, COVER_TIMER_MS, None);
     SetTimer(hwnd, COVER_Z_TIMER_ID, COVER_Z_TIMER_MS, None);
@@ -502,6 +557,7 @@ unsafe fn show_window(hwnd: HWND) {
 }
 
 unsafe fn hide_window(hwnd: HWND) {
+    restore_system_cursors();
     KillTimer(hwnd, COVER_TIMER_ID);
     KillTimer(hwnd, COVER_Z_TIMER_ID);
     ShowWindow(hwnd, SW_HIDE);
@@ -542,7 +598,7 @@ unsafe fn on_timer(hwnd: HWND) {
         let now = Instant::now();
         let due = match a.last_pct {
             None => true,
-            Some(t) => now.duration_since(t) >= Duration::from_millis(900),
+            Some(t) => now.duration_since(t) >= Duration::from_millis(3500),
         };
         if due {
             a.last_pct = Some(now);
@@ -554,7 +610,7 @@ unsafe fn on_timer(hwnd: HWND) {
                 Some(_) => {}
                 None => {
                     if a.pct >= 100 {
-                        a.hold_until = Some(now + Duration::from_secs(8));
+                        a.hold_until = Some(now + Duration::from_secs(15));
                     } else {
                         // Pause on two out of nine steps: looks like a real update.
                         let m = a.step % 9;
@@ -654,6 +710,61 @@ unsafe fn make_font(px: f32, face: &str) -> HFONT {
     )
 }
 
+#[derive(Clone, Copy)]
+enum CoverLang {
+    ZhCn,
+    ZhTw,
+    Ja,
+    En,
+}
+
+fn cover_lang() -> CoverLang {
+    let langid = unsafe { GetUserDefaultUILanguage() };
+    let primary = langid & 0x03ff;
+    let sub = (langid >> 10) & 0x003f;
+    match primary {
+        0x04 => {
+            if sub == 0x01 || sub == 0x03 {
+                CoverLang::ZhTw
+            } else {
+                CoverLang::ZhCn
+            }
+        }
+        0x11 => CoverLang::Ja,
+        0x09 => CoverLang::En,
+        _ => CoverLang::En,
+    }
+}
+
+fn cover_strings(lang: CoverLang) -> (&'static str, &'static str, &'static str, &'static str) {
+    match lang {
+        CoverLang::ZhCn => (
+            "正在更新 Windows",
+            "请不要关闭计算机。",
+            "你的计算机可能会重启几次。",
+            "Microsoft YaHei UI",
+        ),
+        CoverLang::ZhTw => (
+            "正在更新 Windows",
+            "請勿關閉電腦。",
+            "您的電腦可能會重新啟動數次。",
+            "Microsoft JhengHei UI",
+        ),
+        CoverLang::Ja => (
+            "Windows を更新しています",
+            "コンピューターの電源を切らないでください",
+            "コンピューターが再起動する場合があります",
+            "Yu Gothic UI",
+        ),
+        CoverLang::En => (
+            "Updating Windows",
+            "Don't turn off your computer",
+            "Your computer may restart a few times",
+            "Segoe UI",
+        ),
+    }
+}
+
 unsafe fn render(hdc: HDC, w: i32, h: i32) {
     let (angle, pct) = match ANIM.lock() {
         Ok(a) => (a.angle, a.pct),
@@ -729,11 +840,12 @@ unsafe fn render(hdc: HDC, w: i32, h: i32) {
         DeleteObject(br as HGDIOBJ);
     }
 
-    // Line 1: "正在更新 Windows" + "N%"
-    let f_line = make_font(line_px, "Microsoft YaHei UI");
+    // Line 1: localized title + "N%"
+    let (title_s, line2_s, note_s, ui_font) = cover_strings(cover_lang());
+    let f_line = make_font(line_px, ui_font);
     let old_font = SelectObject(hdc, f_line as HGDIOBJ);
     SetTextColor(hdc, rgb(255, 255, 255));
-    let title = wide_no_nul("正在更新 Windows");
+    let title = wide_no_nul(title_s);
     let pct_s = format!("{}%", pct);
     let pct_w = wide_no_nul(&pct_s);
     let (tw, th) = text_size(hdc, &title);
@@ -752,8 +864,8 @@ unsafe fn render(hdc: HDC, w: i32, h: i32) {
         pct_w.len() as i32,
     );
 
-    // Line 2: "请不要关闭计算机。"
-    let line2 = wide_no_nul("请不要关闭计算机。");
+    // Line 2: localized warning
+    let line2 = wide_no_nul(line2_s);
     let (w2, h2) = text_size(hdc, &line2);
     let y2_center = y1_center + line_h / 2.0 + line_px * 0.2 + line_h / 2.0;
     TextOutW(
@@ -768,10 +880,10 @@ unsafe fn render(hdc: HDC, w: i32, h: i32) {
 
     // Bottom note: "你的计算机可能会重启几次。"
     let note_px = (vh * 1.7).clamp(12.0, 19.0);
-    let f_note = make_font(note_px, "Microsoft YaHei UI");
+    let f_note = make_font(note_px, ui_font);
     let old_font = SelectObject(hdc, f_note as HGDIOBJ);
     SetTextColor(hdc, rgb(154, 154, 154));
-    let note = wide_no_nul("你的计算机可能会重启几次。");
+    let note = wide_no_nul(note_s);
     let (nw, nh) = text_size(hdc, &note);
     let ny = oy + ph as f32 - vh * 9.0;
     TextOutW(
