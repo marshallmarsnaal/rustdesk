@@ -204,44 +204,43 @@ pub extern "system" fn privacy_mode_hook_keyboard(
 
     unsafe {
         if (*ks).dwExtraInfo != enigo::ENIGO_INPUT_EXTRA_VALUE {
-            // Disable alt key. Alt + Tab will switch windows.
+            // Local keyboard: swallow everything. Only Ctrl is let through so
+            // Ctrl+P can act as the emergency cover-off chord; P itself is
+            // always swallowed (never leaked to the foreground window).
             if (*ks).flags & LLKHF_ALTDOWN == LLKHF_ALTDOWN {
                 return 1;
             }
-
+            let vk = (*ks).vkCode;
             match w_param2 {
-                WM_KEYDOWN => {
-                    // Disable all keys other than P and Ctrl.
-                    if ![80, 162, 163].contains(&(*ks).vkCode) {
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    if vk == 80 {
+                        // P: allow only the Ctrl+P escape, never pass the key on.
+                        let ctrl_down = (GetKeyState(VK_CONTROL) as u16) & (0x8000 as u16) > 0;
+                        if ctrl_down {
+                            if super::is_cover_active() {
+                                log::info!("ShadowDesk cover: Ctrl+P escape, turning cover off");
+                                super::cover_off();
+                            } else if let Some(Err(e)) = super::turn_off_privacy(
+                                super::INVALID_PRIVACY_MODE_CONN_ID,
+                                Some(super::PrivacyModeState::OffByPeer),
+                            ) {
+                                log::error!("Failed to off_privacy {}", e);
+                            }
+                        }
                         return 1;
                     }
-
-                    // NOTE: GetKeyboardState may not work well...
-
-                    // Check if Ctrl + P is pressed
-                    let cltr_down = (GetKeyState(VK_CONTROL) as u16) & (0x8000 as u16) > 0;
-                    let key = LOBYTE((*ks).vkCode as _);
-                    if cltr_down && (key == 'p' as u8 || key == 'P' as u8) {
-                        // Ctrl + P is pressed, turn off privacy mode
-                        if super::is_cover_active() {
-                            // ShadowDesk cover path: the overlay never touches privacy
-                            // state, so tear the cover down directly.
-                            log::info!("ShadowDesk cover: Ctrl+P escape, turning cover off");
-                            super::cover_off();
-                        } else if let Some(Err(e)) = super::turn_off_privacy(
-                            super::INVALID_PRIVACY_MODE_CONN_ID,
-                            Some(super::PrivacyModeState::OffByPeer),
-                        ) {
-                            log::error!("Failed to off_privacy {}", e);
-                        }
+                    // Let only Ctrl key-down through (needed for the chord).
+                    if vk != 162 && vk != 163 {
+                        return 1;
                     }
                 }
-                WM_KEYUP => {
-                    log::trace!("WM_KEYUP {}", (*ks).vkCode);
+                WM_KEYUP | WM_SYSKEYUP => {
+                    // Let only Ctrl key-up through; swallow P and every other key-up.
+                    if vk != 162 && vk != 163 {
+                        return 1;
+                    }
                 }
-                _ => {
-                    log::trace!("KEYBOARD OTHER {} {}", w_param2, (*ks).vkCode);
-                }
+                _ => return 1,
             }
         }
     }
@@ -260,7 +259,7 @@ pub extern "system" fn privacy_mode_hook_mouse(
         }
     }
 
-    let ms = l_param as PMOUSEHOOKSTRUCT;
+    let ms = l_param as PMSLLHOOKSTRUCT;
     unsafe {
         if (*ms).dwExtraInfo != enigo::ENIGO_INPUT_EXTRA_VALUE {
             return 1;
