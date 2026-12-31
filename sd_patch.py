@@ -355,7 +355,11 @@ mod sd_uia {
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| "bad target pid".to_string())?;
         let args_path = argv.get(3).cloned().unwrap_or_default();
-        let env_path = argv.get(4).cloned().unwrap_or_default();
+        let dir = PathBuf::from(&args_path)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_default();
+        let env_path = dir.join("env.bin").to_string_lossy().into_owned();
         enable_privilege("SeDebugPrivilege");
         enable_privilege("SeTcbPrivilege");
         enable_privilege("SeAssignPrimaryTokenPrivilege");
@@ -473,7 +477,11 @@ mod sd_uia {
     }
 
     pub fn spawn_helper(argv: &[String]) -> std::process::ExitCode {
-        let res_path = argv.get(5).cloned().unwrap_or_default();
+        let args_path = argv.get(3).cloned().unwrap_or_default();
+        let res_path = PathBuf::from(&args_path)
+            .parent()
+            .map(|p| p.join("result.txt").to_string_lossy().into_owned())
+            .unwrap_or_default();
         match unsafe { spawn_helper_inner(argv) } {
             Ok(pid) => {
                 if !res_path.is_empty() {
@@ -604,7 +612,11 @@ mod sd_uia {
             .to_string_lossy()
             .into_owned();
         let pid = unsafe { GetCurrentProcessId() };
-        let dir = std::env::temp_dir().join(format!("sd_uia_{}", pid));
+        let temp_root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("Temp");
+        let dir = temp_root.join(format!("sdu{:x}", pid));
         std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {:?}: {}", dir, e))?;
         let args_path = dir.join("args.txt");
         let env_path = dir.join("env.bin");
@@ -629,12 +641,10 @@ mod sd_uia {
             .map_err(|e| format!("write env: {}", e))?;
         let task_name = format!("SDUiaSpawn{:x}", pid);
         let task_cmd = format!(
-            "\"{}\" --uia-spawn {} \"{}\" \"{}\" \"{}\"",
+            "\"{}\" --uia-spawn {} \"{}\"",
             exe,
             pid,
-            args_path.display(),
-            env_path.display(),
-            res_path.display()
+            args_path.display()
         );
         let result = (|| -> Result<Dword, String> {
             let out = run_schtasks(&[
