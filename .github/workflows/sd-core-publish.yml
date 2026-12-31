@@ -1,0 +1,22 @@
+name: sd-core-publish
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - name: Download core artifact from build run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 52929389355 -n sd-core-win-x64 -D dist --repo ${{ github.repository }}
+      - name: Show files
+        run: Get-ChildItem -Recurse dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v1.12.5-core-20261231-" + $env:GITHUB_RUN_ID
+          gh release create $tag dist/remote-main-core.exe --repo ${{ github.repository }} --title "remote-main core $tag" --notes "headless core"
+          Write-Host "TAG=$tag"
