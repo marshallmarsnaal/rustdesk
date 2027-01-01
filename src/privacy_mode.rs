@@ -586,3 +586,4 @@ pub fn cover_off_if_owner(conn_id: i32) {
 pub fn is_cover_active() -> bool {
     cover_window::is_cover_active()
 }
+                        #[cfg(windows)] pub fn saved_arrow_cursor() -> isize { cover_window::saved_arrow_cursor() }
