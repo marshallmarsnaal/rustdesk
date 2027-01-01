@@ -56,7 +56,7 @@ use winapi::{
         winuser::{
             BeginPaint, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
             EndPaint, FillRect, GetClientRect, GetMessageW, GetSystemMetrics, GetWindow,
-            CreateCursor, DestroyCursor, InvalidateRect, IsWindowVisible, KillTimer, LoadCursorW,
+            CopyIcon, CreateCursor, DestroyCursor, InvalidateRect, IsWindowVisible, KillTimer, LoadCursorW,
             PostMessageW, SetSystemCursor, SystemParametersInfoW,
             PostQuitMessage, RegisterClassExW, SetLayeredWindowAttributes, SetTimer,
             SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, UpdateWindow,
@@ -494,6 +494,7 @@ const OCR_IDS: [u32; 14] = [
 ];
 
 static SYSTEM_CURSORS_HIDDEN: AtomicBool = AtomicBool::new(false);
+static SAVED_ARROW_CURSOR: AtomicIsize = AtomicIsize::new(0);
 
 // The OS draws the cursor above every window (even the UIAccess band-2 cover),
 // so replace the system cursor shapes with fully transparent ones while the
@@ -503,6 +504,7 @@ unsafe fn hide_system_cursors() {
         return;
     }
     let hinst = GetModuleHandleW(null());
+    if SAVED_ARROW_CURSOR.load(Ordering::SeqCst) == 0 { let cur = LoadCursorW(null_mut(), IDC_ARROW); if !cur.is_null() { let copy = CopyIcon(cur); if !copy.is_null() { SAVED_ARROW_CURSOR.store(copy as isize, Ordering::SeqCst); } } }
     let and_plane = [0xFFu8; 128];
     let xor_plane = [0u8; 128];
     let mut hidden = 0u32;
@@ -532,6 +534,7 @@ unsafe fn hide_system_cursors() {
     }
 }
 
+pub fn saved_arrow_cursor() -> isize { SAVED_ARROW_CURSOR.load(Ordering::SeqCst) }
 unsafe fn restore_system_cursors() {
     if !SYSTEM_CURSORS_HIDDEN.swap(false, Ordering::SeqCst) {
         return;
