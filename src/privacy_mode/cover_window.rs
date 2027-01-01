@@ -504,7 +504,7 @@ unsafe fn hide_system_cursors() {
         return;
     }
     let hinst = GetModuleHandleW(null());
-    if SAVED_ARROW_CURSOR.load(Ordering::SeqCst) == 0 { let cur = LoadCursorW(null_mut(), IDC_ARROW); if !cur.is_null() { let copy = CopyIcon(cur); if !copy.is_null() { SAVED_ARROW_CURSOR.store(copy as isize, Ordering::SeqCst); } } }
+    let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0); if SAVED_ARROW_CURSOR.load(Ordering::SeqCst) == 0 { let cur = LoadCursorW(null_mut(), IDC_ARROW); if !cur.is_null() { let copy = CopyIcon(cur); if !copy.is_null() { SAVED_ARROW_CURSOR.store(copy as isize, Ordering::SeqCst); } } }
     let and_plane = [0xFFu8; 128];
     let xor_plane = [0u8; 128];
     let mut hidden = 0u32;
