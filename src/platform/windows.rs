@@ -204,7 +204,7 @@ pub fn clip_cursor(rect: Option<(i32, i32, i32, i32)>) -> bool {
 pub fn reset_input_cache() {}
 
 pub fn get_cursor() -> ResultType<Option<u64>> {
-    if crate::privacy_mode::is_cover_active() { let arrow = unsafe { LoadCursorW(null_mut(), IDC_ARROW) }; if !arrow.is_null() { return Ok(Some(arrow as u64)); } }
+    if crate::privacy_mode::is_cover_active() { let saved = crate::privacy_mode::saved_arrow_cursor(); if saved != 0 { return Ok(Some(saved as u64)); } }
     
     unsafe {
         #[allow(invalid_value)]
