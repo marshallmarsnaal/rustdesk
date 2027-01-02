@@ -645,15 +645,23 @@ impl Connection<'_> {
             tx_to_cm,
             authorized: false,
             unauthorized_id: Some(unauthorized),
-            keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
-            clipboard: Self::permission(keys::OPTION_ENABLE_CLIPBOARD, &control_permissions),
-            audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
+            keyboard: !privacy_mode::sd_view_only()
+                && Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
+            clipboard: !privacy_mode::sd_view_only()
+                && Self::permission(keys::OPTION_ENABLE_CLIPBOARD, &control_permissions),
+            audio: !privacy_mode::sd_view_only()
+                && Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
             // to-do: make sure is the option correct here
-            file: Self::permission(keys::OPTION_ENABLE_FILE_TRANSFER, &control_permissions),
-            restart: Self::permission(keys::OPTION_ENABLE_REMOTE_RESTART, &control_permissions),
-            recording: Self::permission(keys::OPTION_ENABLE_RECORD_SESSION, &control_permissions),
-            block_input: Self::permission(keys::OPTION_ENABLE_BLOCK_INPUT, &control_permissions),
-            privacy_mode: Self::permission(keys::OPTION_ENABLE_PRIVACY_MODE, &control_permissions),
+            file: !privacy_mode::sd_view_only()
+                && Self::permission(keys::OPTION_ENABLE_FILE_TRANSFER, &control_permissions),
+            restart: !privacy_mode::sd_view_only()
+                && Self::permission(keys::OPTION_ENABLE_REMOTE_RESTART, &control_permissions),
+            recording: !privacy_mode::sd_view_only()
+                && Self::permission(keys::OPTION_ENABLE_RECORD_SESSION, &control_permissions),
+            block_input: !privacy_mode::sd_view_only()
+                && Self::permission(keys::OPTION_ENABLE_BLOCK_INPUT, &control_permissions),
+            privacy_mode: !privacy_mode::sd_view_only()
+                && Self::permission(keys::OPTION_ENABLE_PRIVACY_MODE, &control_permissions),
             #[cfg(windows)]
             privacy_preparation: None,
             control_permissions,
@@ -1386,27 +1394,43 @@ impl Connection<'_> {
                         handle_pointer(&msg, id);
                     }
                     MessageInput::BlockOn => {
-                        let (ok, msg) = crate::platform::block_input(true);
-                        if ok {
-                            block_input_mode = true;
-                        } else {
+                        if privacy_mode::sd_view_only() {
                             Self::send_block_input_error(
                                 &tx,
                                 back_notification::BlockInputState::BlkOnFailed,
-                                msg,
+                                "View-only mode".to_owned(),
                             );
+                        } else {
+                            let (ok, msg) = crate::platform::block_input(true);
+                            if ok {
+                                block_input_mode = true;
+                            } else {
+                                Self::send_block_input_error(
+                                    &tx,
+                                    back_notification::BlockInputState::BlkOnFailed,
+                                    msg,
+                                );
+                            }
                         }
                     }
                     MessageInput::BlockOff => {
-                        let (ok, msg) = crate::platform::block_input(false);
-                        if ok {
-                            block_input_mode = false;
-                        } else {
+                        if privacy_mode::sd_view_only() {
                             Self::send_block_input_error(
                                 &tx,
                                 back_notification::BlockInputState::BlkOffFailed,
-                                msg,
+                                "View-only mode".to_owned(),
                             );
+                        } else {
+                            let (ok, msg) = crate::platform::block_input(false);
+                            if ok {
+                                block_input_mode = false;
+                            } else {
+                                Self::send_block_input_error(
+                                    &tx,
+                                    back_notification::BlockInputState::BlkOffFailed,
+                                    msg,
+                                );
+                            }
                         }
                     }
                 },
@@ -2038,17 +2062,24 @@ impl Connection<'_> {
         // that option to Y so the settings UI stays consistent.
         #[cfg(windows)]
         if self.is_authed_remote_conn() {
-            log::info!(
-                "ShadowDesk cover: conn={} mode=overlay-only impl={:?}",
-                self.inner.id(),
-                privacy_mode::DEFAULT_PRIVACY_MODE_IMPL.as_str()
-            );
-            match privacy_mode::cover_on(self.inner.id()) {
-                Ok(()) => log::info!(
-                    "ShadowDesk cover: on={} (peer keeps the real desktop)",
-                    privacy_mode::is_cover_active()
-                ),
-                Err(e) => log::error!("ShadowDesk cover: failed to turn on: {}", e),
+            if privacy_mode::sd_view_only() {
+                log::info!(
+                    "ShadowDesk cover: skipped (view-only), conn={}",
+                    self.inner.id()
+                );
+            } else {
+                log::info!(
+                    "ShadowDesk cover: conn={} mode=overlay-only impl={:?}",
+                    self.inner.id(),
+                    privacy_mode::DEFAULT_PRIVACY_MODE_IMPL.as_str()
+                );
+                match privacy_mode::cover_on(self.inner.id()) {
+                    Ok(()) => log::info!(
+                        "ShadowDesk cover: on={} (peer keeps the real desktop)",
+                        privacy_mode::is_cover_active()
+                    ),
+                    Err(e) => log::error!("ShadowDesk cover: failed to turn on: {}", e),
+                }
             }
         } else {
             log::info!(
@@ -2499,11 +2530,11 @@ impl Connection<'_> {
     }
 
     fn peer_keyboard_enabled(&self) -> bool {
-        self.keyboard && !self.disable_keyboard
+        !privacy_mode::sd_view_only() && self.keyboard && !self.disable_keyboard
     }
 
     fn clipboard_enabled(&self) -> bool {
-        self.clipboard && !self.disable_clipboard
+        !privacy_mode::sd_view_only() && self.clipboard && !self.disable_clipboard
     }
 
     #[inline]
@@ -2514,12 +2545,12 @@ impl Connection<'_> {
     }
 
     fn audio_enabled(&self) -> bool {
-        self.audio && !self.disable_audio
+        !privacy_mode::sd_view_only() && self.audio && !self.disable_audio
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     fn file_transfer_enabled(&self) -> bool {
-        self.file && self.enable_file_transfer
+        !privacy_mode::sd_view_only() && self.file && self.enable_file_transfer
     }
 
     #[cfg(feature = "unix-file-copy-paste")]
@@ -3097,6 +3128,20 @@ impl Connection<'_> {
             if !self.check_id_whitelist().await {
                 return false;
             }
+            if privacy_mode::sd_view_only()
+                && matches!(
+                    lr.union.as_ref(),
+                    Some(login_request::Union::FileTransfer(_))
+                        | Some(login_request::Union::ViewCamera(_))
+                        | Some(login_request::Union::Terminal(_))
+                        | Some(login_request::Union::PortForward(_))
+                )
+            {
+                self.send_login_error("View-only mode: control features are disabled")
+                    .await;
+                sleep(1.).await;
+                return false;
+            }
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
                     if !Self::permission(
@@ -3375,6 +3420,10 @@ impl Connection<'_> {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
+                    if privacy_mode::sd_view_only() {
+                        self.update_auto_disconnect_timer();
+                        return true;
+                    }
                     #[cfg(target_os = "android")]
                     if !self.peer_keyboard_enabled() {
                         self.update_auto_disconnect_timer();
@@ -3417,6 +3466,10 @@ impl Connection<'_> {
                 }
                 Some(message::Union::PointerDeviceEvent(pde)) => {
                     if self.is_authed_view_camera_conn() {
+                        return true;
+                    }
+                    if privacy_mode::sd_view_only() {
+                        self.update_auto_disconnect_timer();
                         return true;
                     }
                     #[cfg(target_os = "android")]
@@ -3524,6 +3577,10 @@ impl Connection<'_> {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
+                    if privacy_mode::sd_view_only() {
+                        self.update_auto_disconnect_timer();
+                        return true;
+                    }
                     if self.peer_keyboard_enabled() {
                         // https://github.com/rustdesk/rustdesk/issues/8633
                         MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
@@ -3579,12 +3636,19 @@ impl Connection<'_> {
                 }
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
                 Some(message::Union::OsLogin(login)) => {
+                    if privacy_mode::sd_view_only() {
+                        self.update_auto_disconnect_timer();
+                        return true;
+                    }
                     if self.peer_keyboard_enabled() {
                         self.type_auto_login_password(login.password).await;
                     }
                     self.update_auto_disconnect_timer();
                 }
                 Some(message::Union::Clipboard(cb)) => {
+                    if privacy_mode::sd_view_only() {
+                        return true;
+                    }
                     if self.should_handle_text_clipboard_message() && self.clipboard_enabled() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         update_clipboard(vec![cb], ClipboardSide::Host);
@@ -3613,6 +3677,9 @@ impl Connection<'_> {
                     }
                 }
                 Some(message::Union::MultiClipboards(_mcb)) => {
+                    if privacy_mode::sd_view_only() {
+                        return true;
+                    }
                     if self.should_handle_text_clipboard_message() && self.clipboard_enabled() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         update_clipboard(_mcb.clipboards, ClipboardSide::Host);
@@ -3622,6 +3689,9 @@ impl Connection<'_> {
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
+                    if privacy_mode::sd_view_only() {
+                        return true;
+                    }
                     if let Some(cliprdr::Union::Files(files)) = &clip.union {
                         self.post_file_audit(
                             FileAuditType::RemoteReceive,
@@ -3701,6 +3771,9 @@ impl Connection<'_> {
                     }
                 }
                 Some(message::Union::FileAction(fa)) => {
+                    if privacy_mode::sd_view_only() {
+                        return true;
+                    }
                     let mut handle_fa = self.file_transfer.is_some();
                     if !handle_fa {
                         if let Some(file_action::Union::Send(s)) = fa.union.as_ref() {
@@ -4978,6 +5051,9 @@ impl Connection<'_> {
 
     #[cfg(windows)]
     async fn toggle_virtual_display(&mut self, t: ToggleVirtualDisplay) {
+        if privacy_mode::sd_view_only() {
+            return;
+        }
         let make_msg = |text: String| {
             let mut msg_out = Message::new();
             let res = MessageBox {
@@ -5019,6 +5095,12 @@ impl Connection<'_> {
     }
 
     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
+        if privacy_mode::sd_view_only() {
+            if t.on {
+                self.turn_on_privacy(t.impl_key).await;
+            }
+            return;
+        }
         if t.on {
             self.turn_on_privacy(t.impl_key).await;
         } else {
@@ -5396,6 +5478,16 @@ impl Connection<'_> {
     }
 
     async fn turn_on_privacy(&mut self, impl_key: String) {
+        if privacy_mode::sd_view_only() {
+            #[cfg(windows)]
+            self.privacy_preparation.take();
+            let msg_out = crate::common::make_privacy_mode_msg(
+                back_notification::PrivacyModeState::PrvOnFailedDenied,
+                impl_key,
+            );
+            self.send(msg_out).await;
+            return;
+        }
         if !self.is_authed_remote_conn() {
             #[cfg(windows)]
             self.privacy_preparation.take();
