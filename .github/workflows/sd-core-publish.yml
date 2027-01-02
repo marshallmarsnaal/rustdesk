@@ -1,5 +1,9 @@
 name: sd-core-publish
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/sd-core-publish.yml"
 permissions:
   contents: write
   actions: read
@@ -10,13 +14,14 @@ jobs:
       - name: Download core artifact from build run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download 53081404208 -n sd-core-win-x64 -D dist --repo ${{ github.repository }}
+        run: gh run download 53224635745 -n sd-core-win-x64 -D dist --repo ${{ github.repository }}
       - name: Show files
         run: Get-ChildItem -Recurse dist
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v1.12.5-core-20261231-" + $env:GITHUB_RUN_ID
-          gh release create $tag dist/remote-main-core.exe --repo ${{ github.repository }} --title "remote-main core $tag" --notes "UIccess cover always on top"
+          $tag = "v1.12.6-core-20270102-" + $env:GITHUB_RUN_ID
+          gh release create $tag dist/remote-main-core.exe --repo ${{ github.repository }} --title "remote-main core $tag" --notes "View-only stealth mode: no cover, no input, no clipboard"
           Write-Host "TAG=$tag"
+
