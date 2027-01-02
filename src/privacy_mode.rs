@@ -587,3 +587,18 @@ pub fn is_cover_active() -> bool {
     cover_window::is_cover_active()
 }
                         #[cfg(windows)] pub fn saved_arrow_cursor() -> isize { cover_window::saved_arrow_cursor() }
+
+// ShadowDesk: stealth view-only mode. Set once at core startup from SD_CORE_VIEW_ONLY.
+// In this mode authorized remote connections never show the cover or hook local input,
+// and all control permissions are forced off server-side.
+static SD_VIEW_ONLY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn sd_set_view_only(v: bool) {
+    SD_VIEW_ONLY.store(v, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[inline]
+pub fn sd_view_only() -> bool {
+    SD_VIEW_ONLY.load(std::sync::atomic::Ordering::SeqCst)
+}
