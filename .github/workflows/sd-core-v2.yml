@@ -1,3 +1,4 @@
+# build-trigger: view-only stealth mode
 name: sd-core-v2
 
 on:
@@ -74,3 +75,4 @@ jobs:
           name: sd-core-win-x64
           path: dist/remote-main-core.exe
           retention-days: 7
+
