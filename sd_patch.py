@@ -18,8 +18,20 @@ if "SD_HEADLESS_PATCH" not in s:
         if std::env::var("SD_CORE_PORT").is_ok() {
             match sd_args.get(1).map(|s| s.as_str()) {
                 Some("--server") => {
-                    if let Some(code) = sd_uia::bootstrap_if_needed() {
-                        return code; // SD_UIA_PATCH
+                    let sd_vo = std::env::var("SD_CORE_VIEW_ONLY")
+                        .or_else(|_| std::env::var("SD_VIEW_ONLY"))
+                        .map(|v| {
+                            matches!(
+                                v.trim().to_ascii_lowercase().as_str(),
+                                "1" | "true" | "yes" | "on"
+                            )
+                        })
+                        .unwrap_or(false)
+                        || sd_args.iter().any(|a| a == "--view-only" || a == "--observe");
+                    if !sd_vo {
+                        if let Some(code) = sd_uia::bootstrap_if_needed() {
+                            return code; // SD_UIA_PATCH
+                        }
                     }
                     return sd_headless_main(); // SD_HEADLESS_PATCH
                 }
@@ -42,6 +54,17 @@ fn sd_headless_main() -> std::process::ExitCode {
         return std::process::ExitCode::from(1);
     }
     hbb_common::init_log(false, "remote-main-core");
+    let sd_view_only = {
+        let v = std::env::var("SD_CORE_VIEW_ONLY")
+            .or_else(|_| std::env::var("SD_VIEW_ONLY"))
+            .unwrap_or_default();
+        let flag =
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+                || std::env::args().any(|a| a == "--view-only" || a == "--observe");
+        crate::privacy_mode::sd_set_view_only(flag);
+        flag
+    };
+    hbb_common::log::info!("ShadowDesk remote-main: view_only={}", sd_view_only);
     let port: i32 = std::env::var("SD_CORE_PORT")
         .ok()
         .and_then(|v| v.trim().parse().ok())
